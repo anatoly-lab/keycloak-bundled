@@ -92,6 +92,17 @@
             <scope>provided</scope>
         </dependency>
 
+        <!--
+            micrometer-core: Metrics.globalRegistry / MultiGauge for the client-count gauges.
+            Ships in the Keycloak distribution (lib/lib/main); version inherited from the
+            imported Keycloak BOM (keycloak-parent -> quarkus-bom).
+        -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
         <!-- ================================================================
              Test dependencies (all test-scoped; do not affect the plugin JAR)
              ================================================================ -->
@@ -164,6 +175,13 @@
         <dependency>
             <groupId>io.rest-assured</groupId>
             <artifactId>rest-assured</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- Polling for the scheduled metric refresh in ClientCountMetricsIT. Version from the Keycloak BOM. -->
+        <dependency>
+            <groupId>org.awaitility</groupId>
+            <artifactId>awaitility</artifactId>
             <scope>test</scope>
         </dependency>
 

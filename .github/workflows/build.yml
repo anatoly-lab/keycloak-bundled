@@ -670,7 +670,9 @@ jobs:
         # KC_HTTPS_CERTIFICATE_FILE / _KEY_FILE point at the throwaway cert
         # generated above. These are runtime options (not build-time), so
         # setting them here doesn't constitute the contract this test is
-        # designed to catch.
+        # designed to catch. The client-count-metrics refresh options are
+        # runtime too; they're shortened so the /metrics assertion below
+        # doesn't wait on the 10s/60s defaults.
         run: |
           set -euo pipefail
           docker run -d --name kc-opt \
@@ -686,6 +688,8 @@ jobs:
             -e KC_HTTPS_CERTIFICATE_KEY_FILE=/etc/x509/https/tls.key \
             -e KC_BOOTSTRAP_ADMIN_USERNAME=admin \
             -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+            -e KC_SPI_CLIENT_COUNT_METRICS__DEFAULT__INITIAL_DELAY=1 \
+            -e KC_SPI_CLIENT_COUNT_METRICS__DEFAULT__REFRESH_INTERVAL=5 \
             "${IMAGE_REF}" \
             start --optimized
           echo "Container started:"
@@ -790,6 +794,38 @@ jobs:
               exit 1
               ;;
           esac
+
+      - name: Assert client-count metrics on /metrics (max ~40s)
+        # The client-count-metrics SPI exports keycloak_bundled_realm_clients
+        # and its last-refresh timestamp on the management endpoint (HTTPS on
+        # 9000, same self-signed cert, hence -k). The first refresh runs 1s
+        # after bootstrap (PostMigrationEvent), every 5s after that -- see
+        # the container env above -- so by readiness it's normally already
+        # there. Polls until a 30s deadline; with the 2s sleep and each curl
+        # capped at 5s, the worst case is under 40s. This is the only check
+        # of that SPI against the production path: baked --metrics-enabled,
+        # start --optimized, Postgres.
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 30))
+          while true; do
+            METRICS="$(curl --silent --fail -k --connect-timeout 2 --max-time 5 \
+                         https://localhost:9000/metrics || true)"
+            if grep -qE '^keycloak_bundled_realm_clients\{.*realm="master"' <<<"${METRICS}" \
+               && grep -qE '^keycloak_bundled_realm_clients_last_refresh_timestamp_seconds[ {]' <<<"${METRICS}"; then
+              grep -E '^keycloak_bundled_realm_clients' <<<"${METRICS}"
+              echo "OK: client-count metrics exported for realm master."
+              exit 0
+            fi
+            if (( SECONDS >= deadline )); then
+              break
+            fi
+            echo "Client-count metrics not exported yet, retrying in 2s"
+            sleep 2
+          done
+          echo "::error::keycloak_bundled_realm_clients{realm=\"master\"} and/or keycloak_bundled_realm_clients_last_refresh_timestamp_seconds not found on https://localhost:9000/metrics within ~40s"
+          grep -E '^keycloak_' <<<"${METRICS}" || true
+          exit 1
 
       - name: Dump container logs on failure
         if: failure()
