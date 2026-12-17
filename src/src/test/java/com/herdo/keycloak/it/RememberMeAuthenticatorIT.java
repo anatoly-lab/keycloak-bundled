@@ -13,6 +13,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -337,7 +338,102 @@ class RememberMeAuthenticatorIT {
     @Test
     void pluginSetsMaxAgeOnIdentityCookieAfterIdpLogin() {
         String adminToken = adminAccessToken();
+        ensureBrokerRealms(adminToken);
+        deleteAllSpUsers(adminToken);
 
+        BrokeredLogin login = driveBrokeredLogin();
+
+        assertIdentityCookieIsPersistent(login.finalRedirect());
+    }
+
+    // =======================================================================
+    //  Test 4 — returning IdP login (already-linked user, fresh browser)
+    // =======================================================================
+
+    /**
+     * Keycloak 26.8.3 (CVE-2026-127227) binds the post-broker-login flag to the
+     * user who completed it, so the plugin must still fire for a user whose
+     * federated identity link already exists. Completes a first broker login
+     * (creating and linking the SP user), then repeats the whole flow with a
+     * brand-new cookie jar as the same IdP user. The second login must skip
+     * first-broker-login, still land a persistent {@code KEYCLOAK_IDENTITY}
+     * cookie, and reuse the linked SP user instead of creating a second one.
+     */
+    @Test
+    void pluginSetsMaxAgeOnIdentityCookieAfterReturningIdpLogin() {
+        String adminToken = adminAccessToken();
+        ensureBrokerRealms(adminToken);
+        deleteAllSpUsers(adminToken);
+
+        BrokeredLogin first = driveBrokeredLogin();
+        assertIdentityCookieIsPersistent(first.finalRedirect());
+
+        // driveBrokeredLogin() keeps its cookies in locals, so this is a new browser.
+        BrokeredLogin returning = driveBrokeredLogin();
+
+        assertThat(returning.visitedLocations())
+                .withFailMessage(
+                        "Returning IdP login must not be sent through first-broker-login or a "
+                                + "profile-review step. Locations followed: %s",
+                        returning.visitedLocations())
+                .noneMatch(l -> l.contains("first-broker-login")
+                        || l.contains("required-action")
+                        || l.contains("update-profile"));
+        assertIdentityCookieIsPersistent(returning.finalRedirect());
+
+        String freshAdminToken = adminAccessToken();
+        List<Map<String, Object>> spUsers = given()
+                .header("Authorization", "Bearer " + freshAdminToken)
+                .accept(ContentType.JSON)
+                .when()
+                .get("/admin/realms/" + SP_REALM + "/users")
+                .then()
+                .statusCode(200)
+                .extract()
+                .jsonPath()
+                .getList("$");
+        assertThat(spUsers)
+                .withFailMessage(
+                        "Returning IdP login must reuse the linked SP user, expected exactly 1 user in "
+                                + "realm %s but found %d: %s",
+                        SP_REALM, spUsers.size(), spUsers)
+                .hasSize(1);
+
+        List<Map<String, Object>> links = given()
+                .header("Authorization", "Bearer " + freshAdminToken)
+                .accept(ContentType.JSON)
+                .when()
+                .get("/admin/realms/" + SP_REALM + "/users/" + spUsers.get(0).get("id")
+                        + "/federated-identity")
+                .then()
+                .statusCode(200)
+                .extract()
+                .jsonPath()
+                .getList("$");
+        assertThat(links)
+                .withFailMessage(
+                        "Expected exactly 1 federated identity link (%s) on the SP user, found: %s",
+                        IDP_ALIAS, links)
+                .hasSize(1);
+        assertThat(links.get(0).get("identityProvider")).isEqualTo(IDP_ALIAS);
+    }
+
+    /**
+     * Result of {@link #driveBrokeredLogin()}: the final 302 back to the SP
+     * client, plus every SP-internal Location followed on the way there.
+     */
+    private record BrokeredLogin(Response finalRedirect, List<String> visitedLocations) {
+    }
+
+    /**
+     * Creates the IdP realm, SP realm, broker client, IdP user, identity
+     * provider and post-broker-login flow exactly once per container, so the
+     * broker tests do not depend on execution order.
+     */
+    private static synchronized void ensureBrokerRealms(String adminToken) {
+        if (brokerRealmsCreated) {
+            return;
+        }
         // --- Upstream IdP (idp-realm) ----------------------------------
         createIdpRealm(adminToken);
         createIdpBrokerClient(adminToken);
@@ -349,6 +445,43 @@ class RememberMeAuthenticatorIT {
         createIdentityProviderPointingAtIdpRealm(adminToken);
         createPostBrokerLoginFlowWithRememberMe(adminToken);
         bindPostBrokerFlowToIdp(adminToken);
+        brokerRealmsCreated = true;
+    }
+
+    private static boolean brokerRealmsCreated;
+
+    /**
+     * Removes SP users (and with them their federated identity links) so each
+     * broker test starts with a genuine first-time broker login.
+     */
+    private static void deleteAllSpUsers(String adminToken) {
+        List<String> ids = given()
+                .header("Authorization", "Bearer " + adminToken)
+                .accept(ContentType.JSON)
+                .when()
+                .get("/admin/realms/" + SP_REALM + "/users")
+                .then()
+                .statusCode(200)
+                .extract()
+                .jsonPath()
+                .getList("id");
+        for (String id : ids) {
+            given()
+                    .header("Authorization", "Bearer " + adminToken)
+                    .when()
+                    .delete("/admin/realms/" + SP_REALM + "/users/" + id)
+                    .then()
+                    .statusCode(204);
+        }
+    }
+
+    /**
+     * Drives one complete IdP-brokered login from a brand-new cookie jar
+     * (hops 1 to 4 plus any SP-internal intermediate redirects) and returns
+     * the final redirect back to the SP client.
+     */
+    private static BrokeredLogin driveBrokeredLogin() {
+        List<String> visitedLocations = new ArrayList<>();
 
         // --- Hop 1: SP /auth with kc_idp_hint -> 303 to SP's internal
         //            /broker/<alias>/login endpoint (NOT the upstream IdP yet).
@@ -420,6 +553,7 @@ class RememberMeAuthenticatorIT {
                         "Broker callback Location must point at /realms/%s/broker/%s/endpoint, was: %s",
                         SP_REALM, IDP_ALIAS, brokerCallbackUrl)
                 .contains("/realms/" + SP_REALM + "/broker/" + IDP_ALIAS + "/endpoint");
+        visitedLocations.add(brokerCallbackUrl);
 
         // --- Hop 4: GET broker callback -> 302 to SP client redirect_uri.
         //
@@ -477,6 +611,7 @@ class RememberMeAuthenticatorIT {
             if (!location.startsWith(spBase)) {
                 break;
             }
+            visitedLocations.add(location);
             finalRedirect = given()
                     .redirects().follow(false)
                     .urlEncodingEnabled(false)
@@ -504,7 +639,14 @@ class RememberMeAuthenticatorIT {
                 .contains("code=")
                 .contains("state=idp-test-state");
 
-        // --- Cookie assertion: SAME assertion as the direct-login test --
+        return new BrokeredLogin(finalRedirect, visitedLocations);
+    }
+
+    /**
+     * Cookie assertion: SAME assertion as the direct-login test, applied to the
+     * final 302 of an IdP-brokered login.
+     */
+    private static void assertIdentityCookieIsPersistent(Response finalRedirect) {
         Cookie identity = finalRedirect.getDetailedCookies().get("KEYCLOAK_IDENTITY");
         assertThat(identity)
                 .withFailMessage(
@@ -513,10 +655,11 @@ class RememberMeAuthenticatorIT {
                                 + "may not have reached attachSession() — check the container logs "
                                 + "for first-broker-login required-action prompts (review profile, "
                                 + "verify email, etc.).",
-                        brokerCallbackResult.getDetailedCookies())
+                        finalRedirect.getDetailedCookies())
                 .isNotNull();
 
         long maxAge = identity.getMaxAge();
+        System.out.println("[TEST] KEYCLOAK_IDENTITY Max-Age after IdP-brokered login: " + maxAge);
         long lowerBound = REMEMBER_ME_MAX_AGE_SECONDS - MAX_AGE_TOLERANCE_SECONDS;
         long upperBound = REMEMBER_ME_MAX_AGE_SECONDS;
         assertThat(maxAge)
