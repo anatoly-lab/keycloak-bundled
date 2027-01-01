@@ -526,8 +526,8 @@ jobs:
           docker logs --tail 200 kc-smoke || true
           exit 1
 
-      - name: Assert remember-me-authenticator provider is registered
-        # Critical assertion: the whole point of this image is the SPI plugin.
+      - name: Assert bundled authenticator providers are registered
+        # Critical assertion: the whole point of this image is the SPI plugins.
         # Boot success alone doesn't prove it -- `kc.sh build` succeeded at
         # image-build time, but a packaging regression could still ship the
         # JAR without registering the factory. We hit the admin API to be
@@ -560,18 +560,20 @@ jobs:
               http://localhost:8080/admin/realms/master/authentication/authenticator-providers
           )"
 
-          # Provider ID confirmed from
-          # src/src/main/java/.../RememberMeAuthenticatorFactory.java:
-          #     public static final String PROVIDER_ID = "remember-me-authenticator";
-          if echo "${PROVIDERS_JSON}" | jq -e '.[] | select(.id == "remember-me-authenticator")' >/dev/null; then
-            echo "OK: remember-me-authenticator provider is registered:"
-            echo "${PROVIDERS_JSON}" | jq '.[] | select(.id == "remember-me-authenticator")'
-          else
-            echo "::error::remember-me-authenticator NOT found in authenticator-providers response."
-            echo "Full provider list:"
-            echo "${PROVIDERS_JSON}" | jq '.[].id' || echo "${PROVIDERS_JSON}"
-            exit 1
-          fi
+          # Provider IDs are the PROVIDER_ID constants in
+          # src/src/main/java/.../RememberMeAuthenticatorFactory.java and
+          # src/src/main/java/.../EmailCodeAuthenticatorFactory.java.
+          for PROVIDER_ID in remember-me-authenticator email-code-authenticator; do
+            if echo "${PROVIDERS_JSON}" | jq -e --arg id "${PROVIDER_ID}" '.[] | select(.id == $id)' >/dev/null; then
+              echo "OK: ${PROVIDER_ID} provider is registered:"
+              echo "${PROVIDERS_JSON}" | jq --arg id "${PROVIDER_ID}" '.[] | select(.id == $id)'
+            else
+              echo "::error::${PROVIDER_ID} NOT found in authenticator-providers response."
+              echo "Full provider list:"
+              echo "${PROVIDERS_JSON}" | jq '.[].id' || echo "${PROVIDERS_JSON}"
+              exit 1
+            fi
+          done
 
       - name: Dump container logs on failure
         if: failure()

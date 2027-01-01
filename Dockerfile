@@ -92,13 +92,15 @@ COPY --from=builder /build/target/keycloak-remember-me-authenticator.jar \
 # Features are build-time (FeatureOptions.java, buildTime(true)).
 #
 # Per-provider kill switches (docs/design/2026-08-25-resource-audience-mapper.md
-# §4/§4a, plus the client-count metrics SPI) -- build-time-only options, so they
+# §4/§4a, plus the client-count metrics SPI and the email code login; unbind the
+# latter from every flow first, see README) -- build-time-only options, so they
 # must be appended to the kc.sh build command below, not passed to `start`.
 # Emergency lever if any of these SPIs misbehaves in prod: append the flag,
 # rebuild, bump the tag.
 #   --spi-protocol-mapper--resource-audience--enabled=false
 #   --spi-client-registration-policy--resource-audience-scope--enabled=false
 #   --spi-client-count-metrics--default--enabled=false
+#   --spi-authenticator--email-code-authenticator--enabled=false
 RUN /opt/keycloak/bin/kc.sh build \
     --db=postgres \
     --health-enabled=true \
