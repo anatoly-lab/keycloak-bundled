@@ -93,6 +93,16 @@
         </dependency>
 
         <!--
+            keycloak-model-jpa: JpaConnectionProvider and UserEntity, to lock and re-read a user
+            row (io.mcpwarp.keycloak.emailcode.UserRows). No Keycloak SPI offers a row lock.
+        -->
+        <dependency>
+            <groupId>org.keycloak</groupId>
+            <artifactId>keycloak-model-jpa</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <!--
             micrometer-core: Metrics.globalRegistry / MultiGauge for the client-count gauges.
             Ships in the Keycloak distribution (lib/lib/main); version inherited from the
             imported Keycloak BOM (keycloak-parent -> quarkus-bom).

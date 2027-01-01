@@ -1,1 +1,2 @@
 com.herdo.keycloak.RememberMeAuthenticatorFactory
+io.mcpwarp.keycloak.emailcode.EmailCodeAuthenticatorFactory

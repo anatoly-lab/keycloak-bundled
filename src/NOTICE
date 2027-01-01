@@ -20,11 +20,16 @@ with the running server.
 
 Local modifications vs upstream
 -------------------------------
-Java source under src/main/java:
+Java source under src/main/java/com/herdo:
     VERBATIM. No changes (including license headers and code style).
 
+Java source under src/main/java/io/mcpwarp:
+    NOT FROM UPSTREAM. Written for this repo. The limit slots in
+    emailcode/CodeLimiter.java are adapted from IssuanceLimiter.java in
+    https://github.com/for-keycloak/email-otp-authenticator (Unlicense).
+
 SPI registration src/main/resources/META-INF/services/org.keycloak.authentication.AuthenticatorFactory:
-    VERBATIM.
+    MODIFIED. Also registers this repo's email code authenticator.
 
 pom.xml:
     REWRITTEN against the Keycloak parent BOM for the release this image
